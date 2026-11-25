@@ -595,6 +595,7 @@ returnOrExit isExit cmd =
                         BusyboxSh -> "0-255"
                         Ksh -> "an integer"
                         Dash -> "an integer" -- a positive one, at that
+                        Zsh -> "an integer"
 
             let (isNegative, isOutOfRange, isNaN) = properties arg
             -- These cases have strong overlap, so order matters.
