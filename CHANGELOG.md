@@ -10,6 +10,12 @@
 - SC2338: Optionally suggest `[[ x == y ]]` over `[[ x = y ]]`
   (bash `require-double-equals`)
 - SC2339/SC2340/SC2341/SC3426: Improved exit/return validation across shells
+- Support zsh: `#!/bin/zsh`, `--shell=zsh`, `.zsh` and zsh startup files,
+  and `#compdef`/`#autoload` functions are checked instead of refused with
+  SC1071. zsh syntax (anonymous functions, alternate forms of loops and
+  `if`, `always`, `repeat`, glob qualifiers and flags, unbraced `$a[1]`
+  and `$x:t`, ...) is parsed, zsh's variables and assigning builtins are
+  known, and checks that don't apply to zsh's expansion rules are off
 
 ### Changed
 - SC2024/SC2232: sudo redirection/builtin now also apply to doas and run0

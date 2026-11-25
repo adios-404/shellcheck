@@ -542,7 +542,18 @@ prop_checkReturn11B = verifyCodes checkReturn "#!/bin/bash\nf() { return 1000; }
 prop_checkReturn11C = verifyCodes checkReturn "#!/bin/dash\nf() { return 1000; }; f" []
 prop_checkReturn11D = verifyCodes checkReturn "#!/bin/ksh\nf() { return 1000; }; f" []
 prop_checkReturn11E = verifyCodes checkReturn "#!/bin/busybox sh\nf() { return 1000; }; f" [2341]
-checkReturn = CommandCheck (Exactly "return") (returnOrExit False)
+-- zsh evaluates the argument as arithmetic: `return ret` returns $ret, and any integer can be returned
+prop_checkReturn12 = verifyNot checkReturn "#!/bin/zsh\nreturn ret"
+prop_checkReturn13 = verify checkReturn "#!/bin/zsh\nreturn 'hello world'"
+prop_checkReturn14 = verifyCodes checkReturn "#!/bin/zsh\nf() { return 1000; }; f" []
+prop_checkReturn15 = verifyCodes checkReturn "#!/bin/zsh\nf() { return a b; }; f" [2151]
+checkReturn = CommandCheck (Exactly "return") $ \t -> do
+    shell <- asks shellType
+    let isZshVariable =
+            case arguments t of
+                [arg] -> shell == Zsh && maybe False isVariableName (getLiteralString arg)
+                _ -> False
+    unless isZshVariable $ returnOrExit False t
 
 prop_checkExit1 = verifyNot checkExit "exit"
 prop_checkExit2 = verifyNot checkExit "exit 1"
