@@ -750,6 +750,12 @@ prop_a20 = isOk readArithmeticContents "a ? b ? c : d : e"
 prop_a21 = isOk readArithmeticContents "a ? b : c ? d : e"
 prop_a22 = isOk readArithmeticContents "!!a"
 prop_a23 = isOk readArithmeticContents "~0"
+prop_readZshArithExitStatus1 = all (isOk readScript . ("#!/bin/zsh\n" ++)) [
+    "(( x = ? ))", "(( ? ))", "(( x = ? + 1 ))", "x=$(( ?*2 )); echo $x", "echo $(( ? ))",
+    "(( a ? ? : c ))", "echo $(( x[?] ))", "(( a ? b : c ))", "(( a?b:c ))", "echo $(( $x?1:2 ))",
+    "(( x = # + $ ))"]
+prop_readZshArithExitStatus2 = (null . zshParseCodes) "(( a ? ? : ? ))" && not (null $ zshParseCodes "(( x = ?1 ))")
+prop_readBashArithExitStatus = not $ isOk readScript "#!/bin/bash\n(( x = ? ))"
 readArithmeticContents :: Monad m => SCParser m Token
 readArithmeticContents =
     readSequence
@@ -857,7 +863,15 @@ readArithmeticContents =
     -- calls a math function
     readZshArithTerm = do
         zshOnly
-        outputBase <|> characterCode <|> mathFunction
+        outputBase <|> characterCode <|> mathFunction <|> exitStatus
+    -- zsh: a bare ? where a value goes is the parameter ?, as in
+    -- (( x = ? )); after a value, ? is still the ternary operator
+    exitStatus = do
+        start <- startSpan
+        char '?'
+        id <- endSpan start
+        spacing
+        return $ TA_Variable id "?" []
     outputBase = do
         start <- startSpan
         base <- try $ do
@@ -2664,10 +2678,64 @@ prop_readSimpleCommand16 = isOk readSimpleCommand "builtin export foo=(bar baz)"
 prop_readSimpleCommand17 = isOk readSimpleCommand "builtin declare -a foo=(bar baz)"
 prop_readSimpleCommand18 = isNotOk readSimpleCommand "builtin echo foo=(bar baz)"
 prop_readSimpleCommand19 = isNotOk readSimpleCommand "echo export foo=(bar baz)"
+prop_readZshKeywordAfterAssignment1 = all ((== [1147]) . zshParseCodes) [
+    "foo=bar ! ls", "foo=(a b) ! ls", "foo=bar [[ -n x ]]", "foo=bar time ls",
+    "foo=bar coproc cat", "foo=bar repeat 3 :", "x=1 >f [[ x ]]", ">f x=1 [[ x ]]",
+    "foo+=bar ! ls", "foo=bar\t!\tls", "foo=bar !", ">f ! ls", "{ foo=bar ! ls }",
+    "foo=bar time>f ls", "foo=bar !|ls", "foo=bar [[>f ]]", "foo=bar !\nls"]
+prop_readZshKeywordAfterAssignment2 = all ((1147 `elem`) . zshParseCodes) [
+    "foo=bar ( :; )", "foo=bar (( x ))", "foo=bar ((x))", "foo=bar (x)", "foo=bar { :; }",
+    "foo=bar if true; then :; fi", "foo=bar while false; do :; done", "foo=bar for i in 1; do :; done",
+    "foo=bar foreach i (1) :; end", "foo=bar case x in x) :;; esac", "foo=bar select x in a; do :; done",
+    "foo=bar function f { :; }"]
+prop_readZshKeywordAfterAssignment3 = all ((1147 `notElem`) . zshParseCodes) [
+    "foo=bar ls", "foo=bar", "foo=bar !x", "foo=bar [[x", "foo=bar '!' ls", "foo=bar \\! ls",
+    "foo=bar nocorrect ls", "foo=bar noglob ls", "foo=bar exec ls", "foo=bar - ls", "foo=bar in",
+    "foo=bar always", "foo=bar ]] x", "foo=bar timeout 1 ls", "foo=bar\n! ls", "foo=bar; [[ x ]]",
+    "! foo=bar ls", "time foo=bar ls", "coproc foo=bar cat", ">f [[ -n x ]]", ">f ( :; )", ">f { :; }",
+    ">f time ls", "typeset foo=bar [[ x ]]", "echo foo=bar ! ls", "foo=bar !(x)", "foo=bar ![x]",
+    "foo=bar ![[ x", "foo=bar if[[ x", "foo=bar if(x)", "foo=bar [[(x)"]
+-- zsh also recognises the words that close a block after assignments and
+-- redirections, where they end the command
+prop_readZshClosingWordAfterAssignment1 = all (null . zshParseCodes) [
+    "if true; then x=1 fi", "if true; then x=1 else x=2 fi", "if true; then x=1 elif true; then :; fi",
+    "for i in 1; do x=1 done", "while false; do x=1 done", "until true; do x=1 done", "repeat 1 do x=1 done",
+    "foreach i (1) x=1 end", "case a in a) x=1 esac", "if true; then >/dev/null fi", "if true; then x=1 >/dev/null fi",
+    "if x=1 then :; fi", "while x=1 do :; done", "if true; then x=(a b) y+=1 fi", "{ x=1 }",
+    "if true; then x=1 fix; fi", "if true; then x=1 \"fi\"; fi", "if true; then x=1 fi=2; fi"]
+prop_readZshClosingWordAfterAssignment2 = all (not . null . zshParseCodes) [
+    "x=1 fi", "x=1 then", "x=1 done", "x=1 end", "if true; then x=1 fi foo"]
+prop_readZshClosingWordAfterAssignment3 =
+    case debugParse readScript "#!/bin/zsh\nif true; then x=1 else x=2 fi" of
+        Right (T_Annotation _ _ (T_Script _ _ [T_Pipeline _ _ [T_Redirecting _ _ (T_IfExpression _ [_] [_])]])) -> True
+        _ -> False
+prop_readBashClosingWordAfterAssignment = isNotOk readScript "#!/bin/bash\nif true; then x=1 fi"
+-- zsh: nocorrect goes only before a simple command
+prop_readZshNocorrect1 = all ((== [1147]) . zshParseCodes) [
+    "nocorrect [[ x ]]", "nocorrect ( ls )", "nocorrect (( x ))", "nocorrect { ls }", "nocorrect ! ls",
+    "nocorrect time ls", "nocorrect coproc cat", "nocorrect repeat 2 ls", "nocorrect >f [[ x ]]",
+    "nocorrect 2>/dev/null ( ls )", "nocorrect", "nocorrect;", "nocorrect &", "nocorrect | cat", "{ nocorrect; }"]
+prop_readZshNocorrect2 = all ((1147 `elem`) . zshParseCodes) [
+    "nocorrect if true; then :; fi", "nocorrect for i in 1; do :; done", "nocorrect case x in x) ;; esac",
+    "nocorrect select x in a; do :; done", "nocorrect while false; do :; done",
+    "nocorrect foreach i (1) :; end", "nocorrect function f { :; }", "nocorrect {a,b}", "nocorrect ( ) { :; }"]
+prop_readZshNocorrect3 = all ((1147 `notElem`) . zshParseCodes) [
+    "nocorrect ls", "nocorrect noglob ls", "nocorrect nocorrect ls", "nocorrect foo=bar ls", "nocorrect foo=bar",
+    "nocorrect ls | ls", "nocorrect ls && ls", "nocorrect f() { :; }", "nocorrect () { :; }", "nocorrect >f ls",
+    "nocorrect >f", "nocorrect >f () { :; }", "nocorrect - ls", "nocorrect builtin echo", "nocorrect exec ls",
+    "nocorrect [[x", "nocorrect !x", "nocorrect typeset x=1", "nocorrect noglob [[ x ]]", "nocorrect \\[[ x ]]",
+    "nocorrect '[[' x ]]", "! nocorrect ls", "time nocorrect ls", "coproc nocorrect cat",
+    "( nocorrect )", "(nocorrect)", "case a in a) nocorrect ;; esac", "if true; then nocorrect fi"]
+prop_readBashNocorrect = all ((1147 `notElem`) . parseCodes readScript) ["#!/bin/bash\nnocorrect [[ x ]]", "#!/bin/bash\nnocorrect"]
+prop_readZshKeywordAfterAssignment4 = all ((1147 `notElem`) . parseCodes readScript) [
+    "#!/bin/bash\nfoo=bar ! ls", "#!/bin/bash\nfoo=bar [[ -n x ]]", "#!/bin/bash\nfoo=bar time ls",
+    "#!/bin/sh\n>f ! ls", "#!/bin/ksh\nfoo=bar ! ls"]
 readSimpleCommand = called "simple command" $ do
     prefix <- option [] readCmdPrefix
+    checkZshKeywordAfterPrefix prefix
     skipAnnotationAndWarn
-    cmd <- option Nothing $ Just <$> readCmdName
+    endsHere <- zshClosingWordFollows prefix
+    cmd <- if endsHere then return Nothing else option Nothing $ Just <$> readCmdName
     when (null prefix && isNothing cmd) $ fail "Expected a command"
 
     case cmd of
@@ -2693,7 +2761,7 @@ readSimpleCommand = called "simple command" $ do
                     (fromMaybe cmd firstArgument) [
                         (["declare", "export", "local", "readonly", "typeset"] ++ zshModifiers, readModifierSuffix),
                         (["time"], readTimeSuffix),
-                        (zshPrecommands, (:[]) <$> readPipeline),
+                        (zshPrecommands, checkAfterNocorrect >> (:[]) <$> readPipeline),
                         (["let"], readLetSuffix),
                         (["eval"], readEvalSuffix)
                     ]
@@ -2740,6 +2808,74 @@ readSimpleCommand = called "simple command" $ do
 
     commentWarning id =
         parseProblemAtId id ErrorC 1127 "Was this intended as a comment? Use # in sh."
+
+    -- zsh recognises reserved words, ( and { in command position even after
+    -- an assignment, and then refuses them: `foo=bar ! cmd`, `foo=bar [[ x ]]`
+    -- and `foo=bar ( cmd )` are parse errors, and so is a ! after a
+    -- redirection. bash instead runs a command named ! or [[ there.
+    checkZshKeywordAfterPrefix prefix = do
+        zsh <- isZsh
+        when (zsh && not (null prefix)) $ optional $ do
+            pos <- getPosition
+            word <- try . lookAhead $ readZshCommandStart
+            guard $ word == "!" || any isAssignmentWord prefix
+            parseProblemAt pos ErrorC 1147 $ message word
+
+    isAssignmentWord t =
+        case t of
+            T_Assignment {} -> True
+            _ -> False
+
+    readZshCommandStart =
+        choice (map (try . string) ["((", "(", "{"]) <|>
+            choice [try (string w <* zshWordEnd) | w <- zshCommandKeywords]
+    -- `nocorrect` and the typeset family are accepted after an assignment.
+    zshCommandKeywords = ["!", "[[", "time", "coproc", "repeat", "if", "while",
+        "until", "foreach", "for", "case", "select", "function"]
+
+    -- zsh: nocorrect goes only before a simple command, so `nocorrect [[ x ]]`,
+    -- `nocorrect >f ( cmd )` and a bare `nocorrect` don't parse, while
+    -- `nocorrect () { ..; }` (an anonymous function) and `nocorrect >f` do
+    checkAfterNocorrect = do
+        found <- ignoreProblemsOf . optionMaybe . try . lookAhead $ do
+            redirs <- many readIoRedirect
+            pos <- getPosition
+            notFollowedBy2 $ string "()"
+            word <- (Just <$> readZshCommandStart) <|> (Nothing <$ (guard (null redirs) >> zshCommandEnd))
+            return (pos, word)
+        forM_ found $ \(pos, word) -> parseProblemAt pos ErrorC 1147 $ nocorrectMessage word
+    -- zsh accepts a bare nocorrect just before ) or ;;, as in `( nocorrect )`
+    zshCommandEnd = eof <|> void (lookAhead $ oneOf "\n&|") <|>
+        void (lookAhead . try $ char ';' >> (eof <|> void (noneOf ";")))
+
+    nocorrectMessage word =
+        case word of
+            Nothing -> "zsh expects a command after nocorrect."
+            Just w | w `elem` ["!", "time", "coproc"] ->
+                "In zsh, '" ++ w ++ "' must come before nocorrect, as in " ++ w ++ " nocorrect cmd."
+            Just w -> "zsh doesn't allow '" ++ w ++ "' after nocorrect, which only goes before a simple command. Remove the nocorrect."
+
+    message word =
+        case word of
+            "!" -> "In zsh, ! must come before any assignments and redirections."
+            _ | word `elem` ["time", "coproc"] ->
+                "In zsh, '" ++ word ++ "' must come before the assignment, as in " ++ word ++ " var=value cmd."
+            _ -> "zsh doesn't allow '" ++ word ++ "' after an assignment. Assign in a separate command before it."
+
+    -- zsh also recognises the reserved words that close a block after
+    -- assignments and redirections, and ends the command there: in zsh,
+    -- `if x; then y=1 fi` is valid and `then y=1 else y=2 fi` has an else.
+    zshClosingWordFollows prefix = do
+        zsh <- isZsh
+        if zsh && not (null prefix)
+            then option False $ True <$ (try . lookAhead $
+                choice [try (string w <* zshWordEnd) | w <- zshClosingWords])
+            else return False
+    zshClosingWords = ["then", "else", "elif", "fi", "do", "done", "esac", "end"]
+
+    -- Unlike keywordSeparator, ( and [ continue the word: `!(x)` and `if[[`
+    -- are words in zsh, not reserved words.
+    zshWordEnd = eof <|> void (lookAhead $ oneOf " \t\r\n;&|<>)")
 
     makeSimpleCommand id1 id2 prefix cmd suffix =
         let
@@ -4641,6 +4777,10 @@ testEnvironment =
 isOk p s =      parsesCleanly p s == Just True   -- The string parses with no warnings
 isWarning p s = parsesCleanly p s == Just False  -- The string parses with warnings
 isNotOk p s =   parsesCleanly p s == Nothing     -- The string does not parse
+
+-- The codes of every note and problem from parsing the string, whether or not it parses
+parseCodes p s = [code | ParseNote _ _ _ code _ <- either id id (getParseOutput p s)]
+zshParseCodes = parseCodes readScript . ("#!/bin/zsh\n" ++)
 
 -- If the parser matches the string, return Right [ParseNotes+ParseProblems]
 -- If it does not match the string,  return Left  [ParseProblems]

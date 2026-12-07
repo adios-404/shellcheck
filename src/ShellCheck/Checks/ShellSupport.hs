@@ -74,6 +74,16 @@ testChecker (ForShell _ t) =
 verify c s = producesComments (testChecker c) s == Just True
 verifyNot c s = producesComments (testChecker c) s == Just False
 
+-- Like verify and verifyNot, but run the check only for the shells it lists,
+-- as a real run does
+verifyForShell c s = producesCommentsForShell c s == Just True
+verifyNotForShell c s = producesCommentsForShell c s == Just False
+producesCommentsForShell c s = do
+    let pr = pScript s
+    _ <- prRoot pr
+    let params = makeParameters (defaultSpec pr)
+    return . not . null $ runChecker params (getChecker params [c])
+
 prop_checkForDecimals1 = verify checkForDecimals "((3.14*c))"
 prop_checkForDecimals2 = verify checkForDecimals "foo[1.2]=bar"
 prop_checkForDecimals3 = verifyNot checkForDecimals "declare -A foo; foo[1.2]=bar"
@@ -689,7 +699,10 @@ checkPS1Assignments = ForShell [Bash] f
 
 prop_checkMultipleBangs1 = verify checkMultipleBangs "! ! true"
 prop_checkMultipleBangs2 = verifyNot checkMultipleBangs "! true"
-checkMultipleBangs = ForShell [Dash, BusyboxSh, Sh] f
+prop_checkMultipleBangs3 = verifyForShell checkMultipleBangs "#!/bin/zsh\n! ! true"
+prop_checkMultipleBangs4 = verifyNotForShell checkMultipleBangs "#!/bin/zsh\n! true | true"
+prop_checkMultipleBangs5 = verifyNotForShell checkMultipleBangs "#!/bin/bash\n! ! true"
+checkMultipleBangs = ForShell [Dash, BusyboxSh, Sh, Zsh] f
   where
     f token = case token of
         T_Banged id (T_Banged _ _) ->
@@ -700,7 +713,12 @@ checkMultipleBangs = ForShell [Dash, BusyboxSh, Sh] f
 prop_checkBangAfterPipe1 = verify checkBangAfterPipe "true | ! true"
 prop_checkBangAfterPipe2 = verifyNot checkBangAfterPipe "true | ( ! true )"
 prop_checkBangAfterPipe3 = verifyNot checkBangAfterPipe "! ! true | true"
-checkBangAfterPipe = ForShell [Dash, BusyboxSh, Sh, Bash] f
+prop_checkBangAfterPipe4 = verifyForShell checkBangAfterPipe "#!/bin/zsh\nls | ! ls"
+prop_checkBangAfterPipe5 = verifyForShell checkBangAfterPipe "#!/bin/zsh\n! ls | ! ls"
+prop_checkBangAfterPipe6 = verifyNotForShell checkBangAfterPipe "#!/bin/zsh\n! ls | ls"
+prop_checkBangAfterPipe7 = verifyNotForShell checkBangAfterPipe "#!/bin/zsh\nls | { ! ls }"
+prop_checkBangAfterPipe8 = verifyNotForShell checkBangAfterPipe "#!/bin/ksh\nls | ! ls"
+checkBangAfterPipe = ForShell [Dash, BusyboxSh, Sh, Bash, Zsh] f
   where
     f token = case token of
         T_Pipeline _ _ cmds -> mapM_ check cmds

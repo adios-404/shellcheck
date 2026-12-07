@@ -2886,10 +2886,27 @@ prop_checkGlobsAsOptions5 = verifyNot checkGlobsAsOptions "echo 'Files:' *.txt"
 prop_checkGlobsAsOptions6 = verifyNot checkGlobsAsOptions "printf '%s\\n' *"
 prop_checkGlobsAsOptions7 = verifyNot checkGlobsAsOptions "set -f; ls *"
 prop_checkGlobsAsOptions8 = verifyNot checkGlobsAsOptions "set -o noglob\nrm *"
+prop_checkGlobsAsOptions9 = verifyNot checkGlobsAsOptions "#!/bin/zsh\nnoglob rm *"
+prop_checkGlobsAsOptions10 = verifyNot checkGlobsAsOptions "#!/bin/zsh\nnocorrect noglob rm *; exec noglob rm *; builtin noglob rm *; noglob - rm *"
+prop_checkGlobsAsOptions11 = verify checkGlobsAsOptions "#!/bin/zsh\nnoglob echo $(rm *)"
+prop_checkGlobsAsOptions12 = verify checkGlobsAsOptions "#!/bin/zsh\ncommand noglob rm *"
+prop_checkGlobsAsOptions13 = verify checkGlobsAsOptions "#!/bin/bash\nnoglob rm *"
+prop_checkGlobsAsOptions14 = verifyNot checkGlobsAsOptions "#!/bin/zsh\nsetopt noglob\nrm *"
+prop_checkGlobsAsOptions15 = verifyNot checkGlobsAsOptions "#!/bin/zsh\nunsetopt GLOB\nrm *"
+prop_checkGlobsAsOptions16 = verify checkGlobsAsOptions "#!/bin/zsh\nf() { setopt localoptions noglob; }\nrm *"
+prop_checkGlobsAsOptions17 = verify checkGlobsAsOptions "#!/bin/bash\nsetopt noglob\nrm *"
 checkGlobsAsOptions params cmd@(T_SimpleCommand _ _ args) =
-    unless (((fromMaybe "" $ getCommandBasename cmd) `elem` ["echo", "printf"]) || hasNoglob params) $
+    unless (((fromMaybe "" $ getCommandBasename cmd) `elem` ["echo", "printf"]) || hasNoglob params || zshNoglob) $
         mapM_ check $ takeWhile (not . isEndOfArgs) (drop 1 args)
   where
+    -- zsh's noglob precommand modifier turns globbing off for this command
+    zshNoglob = shellType params == Zsh && hasNoglobModifier (map getLiteralString args)
+    hasNoglobModifier names =
+        case names of
+            Just "noglob" : _ -> True
+            Just w : rest | w `elem` ["builtin", "exec", "nocorrect", "-"] -> hasNoglobModifier rest
+            _ -> False
+
     check v@(T_NormalWord _ (T_Glob id s:_)) | s == "*" || s == "?" =
         info id 2035 "Use ./*glob* or -- *glob* so names with dashes won't become options."
     check _ = return ()
@@ -4989,12 +5006,28 @@ prop_checkSecondArgIsComparison7 = verify checkSecondArgIsComparison "2f ==$bar"
 prop_checkSecondArgIsComparison8 = verify checkSecondArgIsComparison "'var' =$bar"
 prop_checkSecondArgIsComparison9 = verify checkSecondArgIsComparison "var += $(foo)"
 prop_checkSecondArgIsComparison10 = verify checkSecondArgIsComparison "var +=$(foo)"
-checkSecondArgIsComparison _ t =
+prop_checkSecondArgIsComparison11 = verifyNot checkSecondArgIsComparison "#!/bin/zsh\n: =ls"
+prop_checkSecondArgIsComparison12 = verifyNot checkSecondArgIsComparison "#!/bin/zsh\nexec =true"
+prop_checkSecondArgIsComparison13 = verifyNot checkSecondArgIsComparison "#!/bin/zsh\nfile =python3.12; whence =g++; /usr/bin/file =ls"
+prop_checkSecondArgIsComparison14 = verifyNot checkSecondArgIsComparison "#!/bin/zsh\nvim =foo; sudo =ls; ldd =zsh"
+prop_checkSecondArgIsComparison24 = verify checkSecondArgIsComparison "#!/bin/zsh\nfoo =bar"
+prop_checkSecondArgIsComparison25 = verify checkSecondArgIsComparison "#!/bin/zsh\nvar =value"
+prop_checkSecondArgIsComparison15 = verify checkSecondArgIsComparison "#!/bin/zsh\nfoo = bar"
+prop_checkSecondArgIsComparison16 = verify checkSecondArgIsComparison "#!/bin/zsh\n: ='ls'"
+prop_checkSecondArgIsComparison17 = verify checkSecondArgIsComparison "#!/bin/zsh\n: =$cmd"
+prop_checkSecondArgIsComparison18 = verify checkSecondArgIsComparison "#!/bin/zsh\n: =1"
+prop_checkSecondArgIsComparison19 = verifyNot checkSecondArgIsComparison "#!/bin/zsh\nsetopt shwordsplit\n: =ls"
+prop_checkSecondArgIsComparison20 = verify checkSecondArgIsComparison "#!/bin/bash\n: =ls"
+prop_checkSecondArgIsComparison21 = verify checkSecondArgIsComparison "#!/bin/zsh\nemulate sh\n: =ls"
+prop_checkSecondArgIsComparison22 = verify checkSecondArgIsComparison "#!/bin/zsh\nunsetopt equals\nfoo =bar"
+prop_checkSecondArgIsComparison23 = verify checkSecondArgIsComparison "#!/bin/zsh\nPATH =/usr/bin"
+checkSecondArgIsComparison params t =
     case t of
         T_SimpleCommand _ _ (lhs:arg:_) -> sequence_ $ do
             argString <- getLeadingUnquotedString arg
             case argString of
                 '=':'=':'=':'=':_ -> Nothing -- Don't warn about `echo ======` and such
+                '=':_ | isZshEqualsExpansion lhs arg -> Nothing
                 '+':'=':_ ->
                         return $ err (headId t) 2285 $
                             "Remove spaces around += to assign (or quote '+=' if literal)."
@@ -5012,6 +5045,28 @@ checkSecondArgIsComparison _ t =
         case t of
             T_NormalWord _ (x:_) -> getId x
             _ -> getId t
+
+    -- In zsh, =name expands to the path of the command name, as in `file =ls`,
+    -- unless the equals option is off (as in sh emulation). Still warn when
+    -- the first word could be a variable meant to be assigned, as in `var =value`.
+    isZshEqualsExpansion lhs arg = shellType params == Zsh && fromMaybe False (do
+        -- Unquoted, as in =g++ (which is several literals); ='ls' is not expanded
+        T_NormalWord _ parts <- return arg
+        '=':name@(first:_) <- concat <$> mapM unquotedLiteral parts
+        command <- getLiteralString lhs
+        return $ isVariableStartChar first && all isCommandNameChar name &&
+            (not (isVariableName command) || command `elem` commandsTakingCommands) &&
+            zshEqualsOn (rootNode params))
+    unquotedLiteral part =
+        case part of
+            T_Literal _ str -> return str
+            _ -> Nothing
+    isCommandNameChar c = isVariableChar c || c `elem` ".+-"
+    -- Commands that are often given a command's path, as in `sudo =ls`
+    commandsTakingCommands = commonCommands ++ privilegeElevationCommands ++
+        ["builtin", "nocorrect", "noglob", "print", "whence", "where", "which",
+         "vim", "nvim", "emacs", "nano", "less", "ldd", "otool", "stat", "objdump",
+         "readelf", "gdb", "lldb", "strace", "ltrace", "xxd", "md5sum", "sha256sum", "shasum"]
 
 
 prop_checkCommandWithTrailingSymbol1 = verify checkCommandWithTrailingSymbol "/"

@@ -230,7 +230,7 @@ makeParameters spec = params
         shellType = fromMaybe (determineShell (asFallbackShell spec) root) $ asShellType spec,
         hasAllexport = containsAllexport root,
         hasErrexit = containsErrexit root,
-        hasNoglob = containsNoglob root,
+        hasNoglob = containsNoglob root || (shellType params == Zsh && containsZshNoglob root),
         hasLastpipe =
             case shellType params of
                 Bash -> isOptionSet "lastpipe" root
@@ -386,7 +386,9 @@ zshOptionChanges root = shebangChanges ++ concatMap changes (topLevel root)
         case args of
             (w@(c:letters@(_:_)):rest) | c `elem` "-+" && w /= "--" ->
                 let turnOn = (c == '-') == on
-                    letterChanges = [change turnOn "shwordsplit" | 'y' <- letters]
+                    -- -y is shwordsplit, and -F turns globbing off
+                    letterChanges = [change turnOn "shwordsplit" | 'y' <- letters] ++
+                        [change (not turnOn) "glob" | 'F' <- letters]
                 in case () of
                     _ | 'A' `elem` letters -> letterChanges
                     _ | 'o' `elem` letters ->
@@ -409,7 +411,7 @@ zshOptionChanges root = shebangChanges ++ concatMap changes (topLevel root)
             _ | name `elem` knownOptions -> Just $ change on name
             Just rest | rest `elem` knownOptions -> Just $ change (not on) rest
             _ -> Just $ change on name
-    knownOptions = ["shwordsplit", "globsubst", "ksharrays", "multios"]
+    knownOptions = ["shwordsplit", "globsubst", "ksharrays", "multios", "glob", "equals"]
     change on name = if on then ZshSetOption name else ZshUnsetOption name
 
     -- emulate [-lLR] [mode [flags...]]: zsh goes by the first letter after
@@ -469,6 +471,43 @@ containsZshMultiosOff root = any turnsOff $ zshOptionChanges root
 -- zsh with its own rules for unquoted expansions: they aren't split or
 -- globbed, and $array is the whole array.
 isNativeZsh params = shellType params == Zsh && not (hasZshShCompatibility params)
+
+-- zsh: does the script turn globbing off for the rest of the script, as in
+-- `setopt noglob` or `unsetopt glob`?
+prop_containsZshNoglob1 = all containsZshNoglob' ["setopt noglob", "unsetopt GLOB", "setopt NO_GLOB", "set -o noglob", "set +o glob", "options[glob]=off", "set -F", "setopt -F", "emulate zsh; setopt noglob", "emulate -L zsh -o noglob"]
+prop_containsZshNoglob2 = not $ any containsZshNoglob' ["setopt glob", "unsetopt noglob", "setopt noglobsubst nomatch", "f() { setopt noglob; }", "(setopt noglob)", "setopt noglob; setopt glob", "setopt noglob; emulate zsh", "set -F; set +F", "set -f"]
+containsZshNoglob' = containsZshNoglob . fromJust . prRoot . pScript . ("#!/bin/zsh\n" ++)
+containsZshNoglob root =
+    case filter affectsGlob $ zshOptionChanges root of
+        [] -> False
+        changes -> last changes == ZshUnsetOption "glob"
+  where
+    -- emulate resets every option, and globbing is on in every emulation
+    affectsGlob c =
+        case c of
+            ZshSetOption o -> o == "glob"
+            ZshUnsetOption o -> o == "glob"
+            ZshEmulate _ -> True
+
+-- zsh: is =cmd expansion (the equals option) on for the script? It is by
+-- default, and off in sh, ksh and csh emulation.
+prop_zshEqualsOn1 = all zshEqualsOn' ["true", "setopt shwordsplit", "emulate sh; emulate zsh", "unsetopt equals; setopt equals", "f() { emulate -L sh; }"]
+prop_zshEqualsOn2 = not $ any zshEqualsOn' ["unsetopt equals", "setopt noequals", "emulate sh", "emulate ksh", "emulate csh", "emulate zsh +o equals"]
+zshEqualsOn' = zshEqualsOn . fromJust . prRoot . pScript . ("#!/bin/zsh\n" ++)
+zshEqualsOn root =
+    case filter affectsEquals $ zshOptionChanges root of
+        [] -> True
+        changes ->
+            case last changes of
+                ZshUnsetOption _ -> False
+                ZshEmulate e -> e == "zsh"
+                ZshSetOption _ -> True
+  where
+    affectsEquals c =
+        case c of
+            ZshSetOption o -> o == "equals"
+            ZshUnsetOption o -> o == "equals"
+            ZshEmulate _ -> True
 
 containsAllexport = isOptionSet' "allexport" 'a'
 -- Does this script mention 'set -e' anywhere?
